@@ -34,7 +34,7 @@
 /*
  * Development Build Macro Definitions
  */
-#define OS_BUILD_NUMBER   1
+#define OS_BUILD_NUMBER   2
 #define OS_BUILD_BASELINE "v7.0.2"
 #define OS_BUILD_CODENAME "Draco" /**< @brief: Development: Code name for the current build */
 
