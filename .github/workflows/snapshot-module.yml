@@ -23,6 +23,11 @@ on:
         type: string
         required: false
         default: ''
+      version-numbers:
+        description: 'The pending version/tag info, as a JSON object'
+        type: string
+        required: false
+        default: '{}'
 
 jobs:
   snapshot-module:
@@ -33,3 +38,4 @@ jobs:
       ic-branch: ${{ inputs.ic-branch }}
       dev-branch: ${{ inputs.dev-branch }}
       pr-label: ${{ inputs.pr-label }}
+      version-numbers: ${{ inputs.version-numbers }}
