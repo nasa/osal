@@ -97,6 +97,13 @@ void OS_BSP_Lock_Impl(void)
 void OS_BSP_Unlock_Impl(void)
 {
     int status;
+    int cancel_state;
+
+    /*
+     * Copy the saved cancel state while the mutex is still held.
+     * After unlock, another thread may take the lock and overwrite it.
+     */
+    cancel_state = OS_BSP_GenericVxWorksRtpGlobal.AccessCancelState;
 
     status = pthread_mutex_unlock(&OS_BSP_GenericVxWorksRtpGlobal.AccessMutex);
     if (status < 0)
@@ -106,7 +113,7 @@ void OS_BSP_Unlock_Impl(void)
     else
     {
         /* Restore previous cancellability state */
-        pthread_setcancelstate(OS_BSP_GenericVxWorksRtpGlobal.AccessCancelState, NULL);
+        pthread_setcancelstate(cancel_state, NULL);
     }
 }
 
