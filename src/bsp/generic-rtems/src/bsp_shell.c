@@ -82,9 +82,9 @@ void OS_BSP_Shell(void)
                                   false,
                                   false,
                                   NULL);
-        if (status < 0)
+        if (status != RTEMS_SUCCESSFUL)
         {
-            printf("shell init failed: %d / %s\n", status, strerror(errno));
+            printf("shell init failed: %d / %s\n", status, rtems_status_text(status));
         }
 
         /* give a small delay to let the shell start,
