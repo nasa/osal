@@ -27,6 +27,13 @@
 
 uint32 task_counter[3];
 
+/* State shared with the tasks of Test_BinSemDeleteWithPendingTasks */
+osal_id_t       pend_sem_id;
+volatile int32  pend_status[2];
+volatile uint32 pend_returned[2];
+volatile int32  delete_status;
+volatile uint32 delete_returned;
+
 void Test_BinSem_Task0(void)
 {
     osal_id_t sem_id;
@@ -230,6 +237,94 @@ void Test_BinSem(void)
     UtAssert_INT32_EQ(OS_BinSemDelete(sem_id[1]), OS_SUCCESS);
 }
 
+void Test_BinSem_PendTask0(void)
+{
+    pend_status[0] = OS_BinSemTake(pend_sem_id);
+    ++pend_returned[0];
+}
+
+void Test_BinSem_PendTask1(void)
+{
+    pend_status[1] = OS_BinSemTimedWait(pend_sem_id, 10000);
+    ++pend_returned[1];
+}
+
+void Test_BinSem_DeleteTask(void)
+{
+    delete_status = OS_BinSemDelete(pend_sem_id);
+    ++delete_returned;
+}
+
+/*
+ * Deleting a binary semaphore while tasks are pending on it must not block the
+ * caller.  This is what CFE ES does when it cleans up an app whose task is idle
+ * in OS_BinSemTake().  The pending tasks are released with an error and the
+ * delete succeeds.  The delete runs in its own task so that a hang shows up as
+ * a test failure rather than a stuck test program.
+ */
+void Test_BinSemDeleteWithPendingTasks(void)
+{
+    osal_id_t task_id[3];
+    uint32    i;
+
+    UtAssert_INT32_EQ(OS_BinSemCreate(&pend_sem_id, "Pend_Sem", 0, 0), OS_SUCCESS);
+    UtAssert_INT32_EQ(OS_TaskCreate(&task_id[0],
+                                    "Pend_Task0",
+                                    Test_BinSem_PendTask0,
+                                    OSAL_TASK_STACK_ALLOCATE,
+                                    OSAL_SIZE_C(TASK_STACK_SIZE),
+                                    OSAL_PRIORITY_C(100),
+                                    0),
+                      OS_SUCCESS);
+    UtAssert_INT32_EQ(OS_TaskCreate(&task_id[1],
+                                    "Pend_Task1",
+                                    Test_BinSem_PendTask1,
+                                    OSAL_TASK_STACK_ALLOCATE,
+                                    OSAL_SIZE_C(TASK_STACK_SIZE),
+                                    OSAL_PRIORITY_C(100),
+                                    0),
+                      OS_SUCCESS);
+
+    /* Let both tasks pend on the semaphore */
+    OS_TaskDelay(200);
+    UtAssert_UINT32_EQ(pend_returned[0] + pend_returned[1], 0);
+
+    UtAssert_INT32_EQ(OS_TaskCreate(&task_id[2],
+                                    "Delete_Task",
+                                    Test_BinSem_DeleteTask,
+                                    OSAL_TASK_STACK_ALLOCATE,
+                                    OSAL_SIZE_C(TASK_STACK_SIZE),
+                                    OSAL_PRIORITY_C(100),
+                                    0),
+                      OS_SUCCESS);
+
+    for (i = 0; i < 30 && delete_returned == 0; ++i)
+    {
+        OS_TaskDelay(100);
+    }
+
+    if (delete_returned == 0)
+    {
+        /* Teardown would block on the same semaphore, so stop here */
+        UtAssert_Abort("OS_BinSemDelete() did not return while tasks were pending on the semaphore");
+    }
+
+    UtAssert_INT32_EQ(delete_status, OS_SUCCESS);
+
+    /* Both pending tasks are released with an error */
+    OS_TaskDelay(100);
+    UtAssert_UINT32_EQ(pend_returned[0], 1);
+    UtAssert_UINT32_EQ(pend_returned[1], 1);
+    UtAssert_INT32_EQ(pend_status[0], OS_SEM_FAILURE);
+    UtAssert_INT32_EQ(pend_status[1], OS_SEM_FAILURE);
+
+    /* The ID is gone and its table slot can be used again */
+    UtAssert_INT32_EQ(OS_BinSemGive(pend_sem_id), OS_ERR_INVALID_ID);
+    UtAssert_INT32_EQ(OS_BinSemCreate(&pend_sem_id, "Pend_Sem", 1, 0), OS_SUCCESS);
+    UtAssert_INT32_EQ(OS_BinSemTake(pend_sem_id), OS_SUCCESS);
+    UtAssert_INT32_EQ(OS_BinSemDelete(pend_sem_id), OS_SUCCESS);
+}
+
 void UtTest_Setup(void)
 {
     if (OS_API_Init() != OS_SUCCESS)
@@ -244,4 +339,5 @@ void UtTest_Setup(void)
      * Register the test setup and check routines in UT assert
      */
     UtTest_Add(Test_BinSem, NULL, NULL, "Test_BinSem");
+    UtTest_Add(Test_BinSemDeleteWithPendingTasks, NULL, NULL, "Test_BinSemDeleteWithPendingTasks");
 }
