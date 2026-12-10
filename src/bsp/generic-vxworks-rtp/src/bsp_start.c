@@ -50,17 +50,17 @@ void OS_BSP_Initialize(void)
 
     /* Initialize the low level access mutex (w/priority inheritance) */
     status = pthread_mutexattr_init(&mutex_attr);
-    if (status < 0)
+    if (status != 0)
     {
         BSP_DEBUG("pthread_mutexattr_init: %s\n", strerror(status));
     }
     status = pthread_mutexattr_setprotocol(&mutex_attr, PTHREAD_PRIO_INHERIT);
-    if (status < 0)
+    if (status != 0)
     {
         BSP_DEBUG("pthread_mutexattr_setprotocol: %s\n", strerror(status));
     }
     status = pthread_mutex_init(&OS_BSP_GenericVxWorksRtpGlobal.AccessMutex, &mutex_attr);
-    if (status < 0)
+    if (status != 0)
     {
         BSP_DEBUG("pthread_mutex_init: %s\n", strerror(status));
     }
@@ -75,7 +75,7 @@ void OS_BSP_Lock_Impl(void)
     int status;
 
     status = pthread_mutex_lock(&OS_BSP_GenericVxWorksRtpGlobal.AccessMutex);
-    if (status < 0)
+    if (status != 0)
     {
         BSP_DEBUG("pthread_mutex_lock: %s\n", strerror(status));
     }
@@ -99,7 +99,7 @@ void OS_BSP_Unlock_Impl(void)
     int status;
 
     status = pthread_mutex_unlock(&OS_BSP_GenericVxWorksRtpGlobal.AccessMutex);
-    if (status < 0)
+    if (status != 0)
     {
         BSP_DEBUG("pthread_mutex_unlock: %s\n", strerror(status));
     }
