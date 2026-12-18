@@ -37,6 +37,8 @@ typedef struct
     pthread_cond_t        cv;
     volatile sig_atomic_t flush_request;
     volatile sig_atomic_t current_value;
+    volatile sig_atomic_t waiters;        /**< Tasks currently inside a take call, protected by the mutex */
+    volatile sig_atomic_t delete_request; /**< Set while a delete is releasing pending tasks */
 } OS_impl_binsem_internal_record_t;
 
 /* Tables where the OS object information is stored */

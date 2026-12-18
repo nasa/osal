@@ -85,6 +85,24 @@ void OS_Posix_BinSemReleaseMutex(void *mut)
     pthread_mutex_unlock(mut);
 }
 
+/*---------------------------------------------------------------------------------------
+ * Helper function run when a thread leaves a take call, either normally or because
+ * it was canceled while pending.  Drops the waiter count and releases the mutex.
+ * If a delete is waiting for pending threads to leave, the last one out wakes it.
+ ----------------------------------------------------------------------------------------*/
+static void OS_Posix_BinSemTakeCleanup(void *arg)
+{
+    OS_impl_binsem_internal_record_t *sem = arg;
+
+    --sem->waiters;
+    if (sem->delete_request && sem->waiters == 0)
+    {
+        pthread_cond_broadcast(&(sem->cv));
+    }
+
+    pthread_mutex_unlock(&(sem->id));
+}
+
 /****************************************************************************************
                                BINARY SEMAPHORE API
  ***************************************************************************************/
@@ -249,28 +267,80 @@ int32 OS_BinSemDelete_Impl(const OS_object_token_t *token)
 {
     OS_impl_binsem_internal_record_t *sem;
     int32                             return_code;
+    struct timespec                   timeout;
 
     sem = OS_OBJECT_TABLE_GET(OS_impl_bin_sem_table, *token);
 
-    if (pthread_cond_destroy(&(sem->cv)) != 0)
+    if (OS_Posix_BinSemAcquireMutex(&(sem->id)) != OS_SUCCESS)
     {
-        /* sem could be busy, i.e. some task is pending on it already.
-         * that means it cannot be deleted at this time. */
-        return_code = OS_SEM_FAILURE;
+        return OS_SEM_FAILURE;
     }
-    else
-    {
-        /* Now that the CV is destroyed this sem is unusable,
-         * so we must do our best to clean everything else.  Even if cleanup
-         * does not fully work, returning anything other than OS_SUCCESS would
-         * suggest to the caller that the sem is still usable which it is not.
-         */
-        return_code = OS_SUCCESS;
 
-        /* destroy the associated mutex --
-         * Note that this might fail if the mutex is locked,
-         * but there is no sane way to recover from that (see above). */
-        pthread_mutex_destroy(&(sem->id));
+    /* if canceled while waiting below, the mutex must still be released */
+    pthread_cleanup_push(OS_Posix_BinSemReleaseMutex, &(sem->id));
+
+    return_code = OS_SUCCESS;
+
+    /*
+     * Since glibc 2.25, pthread_cond_destroy() blocks until every thread
+     * waiting on the condition variable has left it, rather than returning
+     * EBUSY.  A task pending in OS_BinSemTake() would therefore make the delete
+     * block forever.  Instead, release the pending tasks with an error (as
+     * RTEMS does when a semaphore is deleted) and wait for them to leave before
+     * destroying anything.
+     */
+    if (sem->waiters > 0)
+    {
+        sem->delete_request = 1;
+        pthread_cond_broadcast(&(sem->cv));
+
+        if (clock_gettime(CLOCK_REALTIME, &timeout) != 0)
+        {
+            return_code = OS_SEM_FAILURE;
+        }
+        else
+        {
+            timeout.tv_sec += OS_POSIX_BINSEM_MAX_WAIT_SECONDS;
+        }
+
+        while (return_code == OS_SUCCESS && sem->waiters > 0)
+        {
+            if (pthread_cond_timedwait(&(sem->cv), &(sem->id), &timeout) == ETIMEDOUT)
+            {
+                return_code = OS_SEM_FAILURE;
+            }
+        }
+
+        if (return_code != OS_SUCCESS)
+        {
+            /* the pending tasks did not leave, so the sem cannot be deleted at this time */
+            sem->delete_request = 0;
+        }
+    }
+
+    pthread_cleanup_pop(true);
+
+    if (return_code == OS_SUCCESS)
+    {
+        if (pthread_cond_destroy(&(sem->cv)) != 0)
+        {
+            /* sem could be busy, i.e. some task is pending on it already.
+             * that means it cannot be deleted at this time. */
+            return_code = OS_SEM_FAILURE;
+        }
+        else
+        {
+            /* Now that the CV is destroyed this sem is unusable,
+             * so we must do our best to clean everything else.  Even if cleanup
+             * does not fully work, returning anything other than OS_SUCCESS would
+             * suggest to the caller that the sem is still usable which it is not.
+             */
+
+            /* destroy the associated mutex --
+             * Note that this might fail if the mutex is locked,
+             * but there is no sane way to recover from that (see above). */
+            pthread_mutex_destroy(&(sem->id));
+        }
     }
 
     return return_code;
@@ -379,8 +449,9 @@ static int32 OS_GenericBinSemTake_Impl(const OS_object_token_t *token, const str
 
     /* because pthread_cond_wait() is also a cancellation point,
      * this uses a cleanup handler to ensure that if canceled during this call,
-     * the mutex is also released */
-    pthread_cleanup_push(OS_Posix_BinSemReleaseMutex, &sem->id);
+     * the waiter count is dropped and the mutex is also released */
+    ++sem->waiters;
+    pthread_cleanup_push(OS_Posix_BinSemTakeCleanup, sem);
 
     return_code = OS_SUCCESS;
 
@@ -406,7 +477,7 @@ static int32 OS_GenericBinSemTake_Impl(const OS_object_token_t *token, const str
      *
      * Also if the current_value is already nonzero we will not wait.
      */
-    while (sem->current_value == 0 && sem->flush_request == flush_count)
+    while (sem->current_value == 0 && sem->flush_request == flush_count && !sem->delete_request)
     {
         /* Must pend until something changes */
         if (timeout == NULL)
@@ -421,9 +492,14 @@ static int32 OS_GenericBinSemTake_Impl(const OS_object_token_t *token, const str
         }
     }
 
-    /* If the flush counter did not change, set the value to zero */
-    if (return_code == OS_SUCCESS && sem->flush_request == flush_count)
+    if (sem->delete_request)
     {
+        /* the semaphore is being deleted */
+        return_code = OS_SEM_FAILURE;
+    }
+    else if (return_code == OS_SUCCESS && sem->flush_request == flush_count)
+    {
+        /* If the flush counter did not change, set the value to zero */
         sem->current_value = 0;
     }
 
