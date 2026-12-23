@@ -813,6 +813,36 @@ void Test_OS_ObjectIdAllocateNew(void)
     UtAssert_True(actual == expected, "OS_ObjectIdAllocateNew() (%ld) == OS_ERR_INVALID_SIZE", (long)actual);
 }
 
+void Test_OS_ObjectIdAllocateNew_NameReserved(void)
+{
+    /*
+     * Test Case For:
+     * int32 OS_ObjectIdAllocateNew(osal_objtype_t idtype, const char *name, OS_object_token_t *token)
+     *
+     * OS_ObjectIdAllocateNew() releases the global table lock before returning, and the
+     * caller only copies the name into the record afterwards.  The name must already be
+     * visible to the duplicate check when the lock is released, otherwise a second
+     * allocation with the same name can succeed in that window.
+     */
+    OS_object_token_t token1;
+    OS_object_token_t token2;
+
+    memset(&token1, 0, sizeof(token1));
+    memset(&token2, 0, sizeof(token2));
+
+    UtAssert_INT32_EQ(OS_ObjectIdAllocateNew(OS_OBJECT_TYPE_OS_TASK, "UT_reserved", &token1), OS_SUCCESS);
+
+    /* First object is still being created (no OS_OBJECT_INIT yet): the name is taken */
+    UtAssert_INT32_EQ(OS_ObjectIdAllocateNew(OS_OBJECT_TYPE_OS_TASK, "UT_reserved", &token2), OS_ERR_NAME_TAKEN);
+
+    /* If the creation fails, the record must not keep a reference to the name */
+    UtAssert_INT32_EQ(OS_ObjectIdFinalizeNew(OS_ERROR, &token1, NULL), OS_ERROR);
+    UtAssert_NULL(OS_global_task_table[OS_ObjectIndexFromToken(&token1)].name_entry);
+
+    /* and the name can be used again */
+    UtAssert_INT32_EQ(OS_ObjectIdAllocateNew(OS_OBJECT_TYPE_OS_TASK, "UT_reserved", &token2), OS_SUCCESS);
+}
+
 void Test_OS_ConvertToArrayIndex(void)
 {
     /*
@@ -1201,7 +1231,7 @@ void Test_OS_ObjectIDInteger(void)
     uint32            intID;
     int32             recordscount = 0;
     osal_objtype_t    idtype;
-    char              str[OS_MAX_API_NAME];
+    static char       str[OS_MAX_TOTAL_RECORDS][OS_MAX_API_NAME];
     int               i;
     int               j;
 
@@ -1212,8 +1242,9 @@ void Test_OS_ObjectIDInteger(void)
         actual = OS_SUCCESS;
         while (actual == OS_SUCCESS && recordscount < OS_MAX_TOTAL_RECORDS)
         {
-            snprintf(str, sizeof(str), "%d", (int)recordscount);
-            actual = OS_ObjectIdAllocateNew(idtype, str, &token);
+            /* each record keeps a reference to its name until the caller copies it, so use separate buffers */
+            snprintf(str[recordscount], sizeof(str[recordscount]), "%d", (int)recordscount);
+            actual = OS_ObjectIdAllocateNew(idtype, str[recordscount], &token);
 
             if (actual == OS_SUCCESS)
             {
@@ -1309,6 +1340,7 @@ void UtTest_Setup(void)
     ADD_TEST(OS_ObjectIdGetById);
     ADD_TEST(OS_ObjectIdTransaction);
     ADD_TEST(OS_ObjectIdAllocateNew);
+    ADD_TEST(OS_ObjectIdAllocateNew_NameReserved);
     ADD_TEST(OS_ObjectIdFinalize);
     ADD_TEST(OS_ObjectIdConvertToken);
     ADD_TEST(OS_ObjectIdGetBySearch);

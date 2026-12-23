@@ -1091,6 +1091,16 @@ void OS_ObjectIdTransactionFinish(OS_object_token_t *token, const osal_id_t *fin
     if (final_id != NULL)
     {
         record->active_id = *final_id;
+
+        /*
+         * A record that is being returned to the pool must not keep a
+         * reference to a name (for a failed create this could point to the
+         * caller's buffer, see OS_ObjectIdAllocateNew()).
+         */
+        if (!OS_ObjectIdDefined(*final_id))
+        {
+            record->name_entry = NULL;
+        }
     }
     else if (token->lock_mode == OS_LOCK_MODE_EXCLUSIVE)
     {
@@ -1195,6 +1205,22 @@ int32 OS_ObjectIdAllocateNew(osal_objtype_t idtype, const char *name, OS_object_
     else
     {
         return_code = OS_ObjectIdFindNextFree(token);
+    }
+
+    /*
+     * Reserve the name while the global table is still locked.
+     *
+     * The global table is unlocked before this function returns, and the
+     * caller copies the name into its own record (OS_OBJECT_INIT) only after
+     * that.  Until then, the duplicate check above would not see this object,
+     * so a second create call with the same name could also succeed.
+     *
+     * The caller's name buffer stays valid for the whole create call, and
+     * OS_OBJECT_INIT replaces this pointer with the record's own copy.
+     */
+    if (return_code == OS_SUCCESS)
+    {
+        OS_ObjectIdGlobalFromToken(token)->name_entry = name;
     }
 
     /* If allocation failed, abort the operation now - no ID was allocated.
